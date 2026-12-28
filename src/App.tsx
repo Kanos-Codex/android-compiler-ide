@@ -5,12 +5,15 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlignLeft,
   Check,
   ClipboardPaste,
   Copy,
   Download,
+  FileDown,
   Moon,
   Play,
+  Search,
   Sun,
   Upload,
   X,
@@ -20,6 +23,7 @@ import {
   applyQuickFix,
 } from './compiler/analyzer';
 import { runAndroidBuild } from './compiler/builder';
+import { formatCode } from './compiler/formatter';
 import {
   IMPORT_ACCEPT,
   mergeImportedFiles,
@@ -155,9 +159,11 @@ export default function App() {
     return 'dark';
   });
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const activeTabRef = useRef<HTMLDivElement>(null);
   const [isTemplateModalOpen, setIsTemplateModalOpen] = useState(false);
   const [isPasteModalOpen, setIsPasteModalOpen] = useState(false);
   const [copiedFlash, setCopiedFlash] = useState(false);
+  const [findOpenNonce, setFindOpenNonce] = useState(0);
   const [insertRequest, setInsertRequest] = useState<{
     text: string;
     nonce: number;
@@ -168,6 +174,7 @@ export default function App() {
   const [jumpTarget, setJumpTarget] = useState<{
     line: number;
     column: number;
+    length?: number;
     nonce: number;
   } | null>(null);
   const [activeBuildNonce, setActiveBuildNonce] = useState(0);
@@ -202,6 +209,11 @@ export default function App() {
       // ignore storage quota errors
     }
   }, [workspace]);
+
+  // Keep newly active tab visible inside horizontally scrollable tab bar
+  useEffect(() => {
+    activeTabRef.current?.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
+  }, [workspace.activeFilePath]);
 
   // Real-time static analysis on every edit
   const analysis = useMemo(
@@ -297,6 +309,31 @@ export default function App() {
     [emitLog]
   );
 
+  const handleRenameFile = useCallback(
+    (oldPath: string, newPath: string) => {
+      setWorkspace((prev) => {
+        const nextFiles = prev.files.map((f) =>
+          f.path === oldPath
+            ? { ...f, path: newPath, language: detectFileLanguage(newPath) }
+            : f
+        );
+        const nextTabs = prev.openTabs.map((t) => (t === oldPath ? newPath : t));
+        return {
+          ...prev,
+          files: nextFiles,
+          openTabs: nextTabs,
+          activeFilePath: prev.activeFilePath === oldPath ? newPath : prev.activeFilePath,
+        };
+      });
+      emitLog(
+        'I',
+        'Project',
+        `Renamed ${oldPath.split('/').pop()} → ${newPath.split('/').pop()}`
+      );
+    },
+    [emitLog]
+  );
+
   const handleDeleteFile = useCallback(
     (path: string) => {
       setWorkspace((prev) => {
@@ -370,6 +407,46 @@ export default function App() {
     [emitLog]
   );
 
+  const handleApplyAllFixes = useCallback(
+    (diags: Diagnostic[]) => {
+      if (diags.length === 0) return;
+      const targetSigs = new Set(
+        diags.map((d) => `${d.filePath}::${d.code}::${d.message}`)
+      );
+      setWorkspace((prev) => {
+        let nextFiles = prev.files;
+        let appliedCount = 0;
+        const attemptedIds = new Set<string>();
+        const maxPasses = Math.min(diags.length + 5, 30);
+
+        for (let pass = 0; pass < maxPasses; pass++) {
+          const fresh = analyzeProject(nextFiles).diagnostics.find(
+            (d) =>
+              d.quickFixes.length > 0 &&
+              targetSigs.has(`${d.filePath}::${d.code}::${d.message}`) &&
+              !attemptedIds.has(`${d.filePath}::${d.code}::${d.message}::${d.line}::${d.column}`)
+          );
+          if (!fresh) break;
+          attemptedIds.add(
+            `${fresh.filePath}::${fresh.code}::${fresh.message}::${fresh.line}::${fresh.column}`
+          );
+          nextFiles = applyQuickFix(nextFiles, fresh.filePath, fresh.quickFixes[0]);
+          appliedCount++;
+        }
+
+        if (appliedCount > 0) {
+          emitLog(
+            'I',
+            'QuickFix',
+            `Applied ${appliedCount} quick fix${appliedCount === 1 ? '' : 'es'}`
+          );
+        }
+        return { ...prev, files: nextFiles };
+      });
+    },
+    [emitLog]
+  );
+
   const handleJumpToDiagnostic = useCallback((d: Diagnostic) => {
     setWorkspace((prev) => ({
       ...prev,
@@ -381,6 +458,55 @@ export default function App() {
     setMobilePane('editor');
     setJumpTarget({ line: d.line, column: d.column, nonce: Date.now() });
   }, []);
+
+  const handleJumpToMatch = useCallback(
+    (filePath: string, line: number, column: number, length: number) => {
+      setWorkspace((prev) => ({
+        ...prev,
+        activeFilePath: filePath,
+        openTabs: prev.openTabs.includes(filePath)
+          ? prev.openTabs
+          : [...prev.openTabs, filePath],
+      }));
+      setMobilePane('editor');
+      setJumpTarget({ line, column, length, nonce: Date.now() });
+    },
+    []
+  );
+
+  const handleJumpToLine = useCallback((filePath: string, line: number) => {
+    setWorkspace((prev) => ({
+      ...prev,
+      activeFilePath: filePath,
+      openTabs: prev.openTabs.includes(filePath)
+        ? prev.openTabs
+        : [...prev.openTabs, filePath],
+    }));
+    setMobilePane('editor');
+    setJumpTarget({ line, column: 1, nonce: Date.now() });
+  }, []);
+
+  const handleFormatCode = useCallback(() => {
+    const formatted = formatCode(activeFile.content, activeFile.language);
+    if (formatted !== activeFile.content) {
+      handleChangeContent(formatted);
+      emitLog('I', 'Format', `Formatted ${activeFile.path.split('/').pop()}`);
+    } else {
+      emitLog('D', 'Format', `${activeFile.path.split('/').pop()} is already formatted`);
+    }
+  }, [activeFile, handleChangeContent, emitLog]);
+
+  const handleDownloadActiveFile = useCallback(() => {
+    const fileName = activeFile.path.split('/').pop() ?? 'file.txt';
+    const blob = new Blob([activeFile.content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    a.click();
+    URL.revokeObjectURL(url);
+    emitLog('I', 'Export', `Downloaded ${fileName}`);
+  }, [activeFile, emitLog]);
 
   const handleRunBuild = useCallback(() => {
     const result = runAndroidBuild(workspace.files);
@@ -684,7 +810,9 @@ export default function App() {
             diagnosticsByFile={analysis.byFile}
             onSelectFile={handleSelectFile}
             onCreateFile={handleCreateFile}
+            onRenameFile={handleRenameFile}
             onDeleteFile={handleDeleteFile}
+            onJumpToMatch={handleJumpToMatch}
             onOpenTemplates={() => setIsTemplateModalOpen(true)}
             onRequestUpload={handleRequestUpload}
             onDropFiles={handleImportFileList}
@@ -714,6 +842,7 @@ export default function App() {
                 return (
                   <div
                     key={tabPath}
+                    ref={isActive ? activeTabRef : undefined}
                     className={`group flex items-center gap-1.5 h-9 px-3 border-r border-[var(--border-hairline)] text-xs whitespace-nowrap shrink-0 transition-colors ${
                       isActive
                         ? 'bg-[var(--surface-editor)] text-[var(--text-primary)] border-t-2 border-t-[var(--accent-active)]'
@@ -749,7 +878,35 @@ export default function App() {
               })}
             </div>
 
-            <div className="flex items-center gap-1 px-2 shrink-0 border-l border-[var(--border-hairline)] h-9">
+            <div className="flex items-center gap-0.5 px-2 shrink-0 border-l border-[var(--border-hairline)] h-9">
+              <button
+                type="button"
+                onClick={() => setFindOpenNonce((n) => n + 1)}
+                aria-label="Find and replace in file"
+                title="Find & Replace (Ctrl+F)"
+                className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
+              >
+                <Search className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleFormatCode}
+                aria-label="Format code"
+                title="Format code (Shift+Alt+F)"
+                className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
+              >
+                <AlignLeft className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadActiveFile}
+                aria-label="Download active file"
+                title="Download current file"
+                className="p-1.5 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
+              >
+                <FileDown className="w-3.5 h-3.5" />
+              </button>
+              <span className="w-px h-4 bg-[var(--border-hairline)] mx-1" aria-hidden="true" />
               <button
                 type="button"
                 onClick={handleRequestUpload}
@@ -758,7 +915,7 @@ export default function App() {
                 className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)] transition-colors whitespace-nowrap cursor-pointer"
               >
                 <Upload className="w-3 h-3" />
-                <span className="hidden sm:inline">Import</span>
+                <span className="hidden xl:inline">Import</span>
               </button>
               <button
                 type="button"
@@ -768,7 +925,7 @@ export default function App() {
                 className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)] transition-colors whitespace-nowrap cursor-pointer"
               >
                 <ClipboardPaste className="w-3 h-3" />
-                <span className="hidden sm:inline">Paste</span>
+                <span className="hidden xl:inline">Paste</span>
               </button>
               <button
                 type="button"
@@ -780,12 +937,12 @@ export default function App() {
                 {copiedFlash ? (
                   <>
                     <Check className="w-3 h-3 text-[var(--accent-primary)]" />
-                    <span className="hidden sm:inline text-[var(--accent-primary)]">Copied</span>
+                    <span className="hidden xl:inline text-[var(--accent-primary)]">Copied</span>
                   </>
                 ) : (
                   <>
                     <Copy className="w-3 h-3" />
-                    <span className="hidden sm:inline">Copy</span>
+                    <span className="hidden xl:inline">Copy</span>
                   </>
                 )}
               </button>
@@ -804,9 +961,11 @@ export default function App() {
               onChangeContent={handleChangeContent}
               onApplyQuickFix={handleApplyQuickFix}
               onRunBuild={handleRunBuild}
+              onFormatCode={handleFormatCode}
               onDropFiles={handleImportFileList}
               jumpTarget={jumpTarget}
               insertRequest={insertRequest}
+              findOpenNonce={findOpenNonce}
             />
           </div>
 
@@ -827,7 +986,9 @@ export default function App() {
               logcat={logcat}
               onClearLogcat={() => setLogcat([])}
               onJumpToDiagnostic={handleJumpToDiagnostic}
+              onJumpToLine={handleJumpToLine}
               onApplyQuickFix={handleApplyQuickFix}
+              onApplyAllFixes={handleApplyAllFixes}
             />
           </div>
         </main>

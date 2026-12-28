@@ -2,7 +2,11 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
+  ChevronDown,
+  ChevronUp,
   Info,
+  Replace,
+  Search,
   Wrench,
   X,
 } from 'lucide-react';
@@ -11,6 +15,11 @@ import {
   tokenizeCode,
   tokenClassName,
 } from '../compiler/highlighter';
+import {
+  findMatchesInText,
+  replaceAllInText,
+  replaceSingleMatch,
+} from '../compiler/search';
 import { Diagnostic, ProjectFile, QuickFix } from '../compiler/types';
 
 interface CodeEditorProps {
@@ -19,9 +28,11 @@ interface CodeEditorProps {
   onChangeContent: (nextContent: string) => void;
   onApplyQuickFix: (diagnostic: Diagnostic, fix: QuickFix) => void;
   onRunBuild: () => void;
+  onFormatCode: () => void;
   onDropFiles: (fileList: FileList) => void;
-  jumpTarget: { line: number; column: number; nonce: number } | null;
+  jumpTarget: { line: number; column: number; length?: number; nonce: number } | null;
   insertRequest: { text: string; nonce: number } | null;
+  findOpenNonce?: number;
 }
 
 const LINE_HEIGHT_PX = 22;
@@ -42,14 +53,17 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   onChangeContent,
   onApplyQuickFix,
   onRunBuild,
+  onFormatCode,
   onDropFiles,
   jumpTarget,
   insertRequest,
+  findOpenNonce,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const mirrorRef = useRef<HTMLDivElement>(null);
   const gutterRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const findInputRef = useRef<HTMLInputElement>(null);
   const hideTimerRef = useRef<number | null>(null);
   const charWidthRef = useRef<number>(7.8);
 
@@ -57,6 +71,15 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   const [tooltip, setTooltip] = useState<TooltipState | null>(null);
   const [scrollPos, setScrollPos] = useState({ top: 0, left: 0 });
   const [isDragging, setIsDragging] = useState(false);
+
+  // In-file Find & Replace state
+  const [findOpen, setFindOpen] = useState(false);
+  const [replaceOpen, setReplaceOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+  const [replaceText, setReplaceText] = useState('');
+  const [caseSensitive, setCaseSensitive] = useState(false);
+  const [wholeWord, setWholeWord] = useState(false);
+  const [activeMatchIdx, setActiveMatchIdx] = useState(0);
 
   // Measure actual monospace glyph width once fonts settle
   useEffect(() => {
@@ -133,15 +156,85 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     return map;
   }, [diagnostics]);
 
-  // Jump to line/col when triggered from Problems panel or Outline
+  const findMatches = useMemo(() => {
+    if (!findOpen || !findQuery) return [];
+    return findMatchesInText(file.content, findQuery, { caseSensitive, wholeWord });
+  }, [findOpen, findQuery, file.content, caseSensitive, wholeWord]);
+
+  useEffect(() => {
+    if (activeMatchIdx >= findMatches.length && findMatches.length > 0) {
+      setActiveMatchIdx(0);
+    }
+  }, [findMatches.length, activeMatchIdx]);
+
+  // Open Find bar when triggered externally (e.g., toolbar button)
+  useEffect(() => {
+    if (findOpenNonce && findOpenNonce > 0) {
+      setFindOpen(true);
+      requestAnimationFrame(() => findInputRef.current?.focus());
+    }
+  }, [findOpenNonce]);
+
+  const scrollToRange = (start: number, end: number, lineIdx: number, colIdx: number) => {
+    const ta = textareaRef.current;
+    if (!ta) return;
+    ta.focus();
+    ta.setSelectionRange(start, end);
+    const requestedTop = Math.max(0, lineIdx * LINE_HEIGHT_PX - 120);
+    ta.scrollTop = requestedTop;
+    const actualTop = ta.scrollTop;
+    if (mirrorRef.current) mirrorRef.current.scrollTop = actualTop;
+    if (gutterRef.current) gutterRef.current.scrollTop = actualTop;
+    setScrollPos({ top: actualTop, left: ta.scrollLeft });
+    setCursor({ line: lineIdx + 1, column: colIdx + 1, offset: start });
+  };
+
+  const navigateMatch = (direction: 1 | -1) => {
+    if (findMatches.length === 0) return;
+    const nextIdx = (activeMatchIdx + direction + findMatches.length) % findMatches.length;
+    setActiveMatchIdx(nextIdx);
+    const match = findMatches[nextIdx];
+    scrollToRange(match.start, match.end, match.line - 1, match.column - 1);
+  };
+
+  const handleReplaceCurrent = () => {
+    if (findMatches.length === 0) return;
+    const idx = Math.min(activeMatchIdx, findMatches.length - 1);
+    const match = findMatches[idx];
+    const nextContent = replaceSingleMatch(file.content, match, replaceText);
+    onChangeContent(nextContent);
+    const nextPos = match.start + replaceText.length;
+    requestAnimationFrame(() => {
+      if (textareaRef.current) {
+        textareaRef.current.setSelectionRange(nextPos, nextPos);
+      }
+    });
+  };
+
+  const handleReplaceAll = () => {
+    if (!findQuery) return;
+    const result = replaceAllInText(file.content, findQuery, replaceText, {
+      caseSensitive,
+      wholeWord,
+    });
+    if (result.count > 0) {
+      onChangeContent(result.content);
+      setActiveMatchIdx(0);
+    }
+  };
+
+  // Jump to line/col when triggered from Problems panel, Search, or Outline
   useEffect(() => {
     if (!jumpTarget || !textareaRef.current) return;
     const lnIdx = Math.max(0, Math.min(jumpTarget.line - 1, lines.length - 1));
     const colIdx = Math.max(0, jumpTarget.column - 1);
     const offset = lineStartOffsets[lnIdx] + Math.min(colIdx, lines[lnIdx].length);
+    const endOffset = jumpTarget.length
+      ? Math.min(file.content.length, offset + jumpTarget.length)
+      : offset;
     const ta = textareaRef.current;
     ta.focus();
-    ta.setSelectionRange(offset, offset);
+    ta.setSelectionRange(offset, endOffset);
 
     // Position the target line comfortably inside the upper half so the tooltip opens right below it
     const requestedTop = Math.max(0, lnIdx * LINE_HEIGHT_PX - 120);
@@ -153,7 +246,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     setCursor({ line: lnIdx + 1, column: colIdx + 1, offset });
 
     const lineDiags = diagsByLine.get(jumpTarget.line);
-    if (lineDiags && lineDiags.length > 0 && containerRef.current) {
+    if (!jumpTarget.length && lineDiags && lineDiags.length > 0 && containerRef.current) {
       const rect = containerRef.current.getBoundingClientRect();
       const targetDiag =
         lineDiags.find((d) => d.column === jumpTarget.column) ?? lineDiags[0];
@@ -290,6 +383,31 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       return;
     }
 
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+      e.preventDefault();
+      const sel = file.content.slice(ta.selectionStart, ta.selectionEnd);
+      if (sel && !sel.includes('\n')) setFindQuery(sel);
+      setFindOpen(true);
+      requestAnimationFrame(() => findInputRef.current?.focus());
+      return;
+    }
+
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'h') {
+      e.preventDefault();
+      const sel = file.content.slice(ta.selectionStart, ta.selectionEnd);
+      if (sel && !sel.includes('\n')) setFindQuery(sel);
+      setFindOpen(true);
+      setReplaceOpen(true);
+      requestAnimationFrame(() => findInputRef.current?.focus());
+      return;
+    }
+
+    if (e.shiftKey && e.altKey && e.key.toLowerCase() === 'f') {
+      e.preventDefault();
+      onFormatCode();
+      return;
+    }
+
     if ((e.ctrlKey || e.metaKey) && e.key === '.') {
       e.preventDefault();
       const diag =
@@ -305,10 +423,17 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       return;
     }
 
-    if (e.key === 'Escape' && tooltip) {
-      e.preventDefault();
-      setTooltip(null);
-      return;
+    if (e.key === 'Escape') {
+      if (tooltip) {
+        e.preventDefault();
+        setTooltip(null);
+        return;
+      }
+      if (findOpen) {
+        e.preventDefault();
+        setFindOpen(false);
+        return;
+      }
     }
 
     if (e.key === 'Tab') {
@@ -381,6 +506,162 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
           <p className="text-xs text-[var(--text-muted)] mt-1">
             Files are added to your project and checked for errors immediately.
           </p>
+        </div>
+      )}
+
+      {/* In-file Find & Replace bar */}
+      {findOpen && (
+        <div
+          role="search"
+          aria-label="Find and replace in current file"
+          className="flex flex-col gap-1.5 px-3 py-2 shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)] text-xs"
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setReplaceOpen((v) => !v)}
+              aria-label={replaceOpen ? 'Hide replace controls' : 'Show replace controls'}
+              title="Toggle Replace"
+              className={`p-1 rounded transition-colors cursor-pointer ${
+                replaceOpen
+                  ? 'bg-[var(--surface-hover)] text-[var(--text-primary)]'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Replace className="w-3.5 h-3.5" />
+            </button>
+            <div className="relative flex-1 min-w-[160px] max-w-[280px]">
+              <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                ref={findInputRef}
+                type="text"
+                value={findQuery}
+                onChange={(e) => {
+                  setFindQuery(e.target.value);
+                  setActiveMatchIdx(0);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    navigateMatch(e.shiftKey ? -1 : 1);
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setFindOpen(false);
+                    textareaRef.current?.focus();
+                  }
+                }}
+                placeholder="Find in file..."
+                aria-label="Find text"
+                className="w-full pl-7 pr-2 py-1 rounded border border-[var(--border-strong)] bg-[var(--surface-editor)] text-[var(--text-primary)] text-xs font-mono-code outline-none focus:border-[var(--accent-primary)]"
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setCaseSensitive((v) => !v)}
+              aria-pressed={caseSensitive}
+              title="Match case"
+              className={`px-1.5 py-1 rounded font-mono-code text-[11px] border cursor-pointer transition-colors ${
+                caseSensitive
+                  ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)]/15 text-[var(--text-primary)]'
+                  : 'border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              Aa
+            </button>
+            <button
+              type="button"
+              onClick={() => setWholeWord((v) => !v)}
+              aria-pressed={wholeWord}
+              title="Match whole word"
+              className={`px-1.5 py-1 rounded font-mono-code text-[11px] border cursor-pointer transition-colors ${
+                wholeWord
+                  ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)]/15 text-[var(--text-primary)]'
+                  : 'border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              \b
+            </button>
+
+            <span className="font-mono-code text-[11px] text-[var(--text-muted)] tabular-nums min-w-[64px] text-center">
+              {findQuery
+                ? findMatches.length > 0
+                  ? `${Math.min(activeMatchIdx + 1, findMatches.length)} of ${findMatches.length}`
+                  : 'No matches'
+                : '—'}
+            </span>
+
+            <button
+              type="button"
+              onClick={() => navigateMatch(-1)}
+              disabled={findMatches.length === 0}
+              aria-label="Previous match"
+              title="Previous match (Shift+Enter)"
+              className="p-1 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-40 cursor-pointer"
+            >
+              <ChevronUp className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateMatch(1)}
+              disabled={findMatches.length === 0}
+              aria-label="Next match"
+              title="Next match (Enter)"
+              className="p-1 rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-40 cursor-pointer"
+            >
+              <ChevronDown className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setFindOpen(false);
+                textareaRef.current?.focus();
+              }}
+              aria-label="Close find bar"
+              className="p-1 ml-auto rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)] cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {replaceOpen && (
+            <div className="flex flex-wrap items-center gap-1.5 pl-7">
+              <input
+                type="text"
+                value={replaceText}
+                onChange={(e) => setReplaceText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleReplaceCurrent();
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setFindOpen(false);
+                    textareaRef.current?.focus();
+                  }
+                }}
+                placeholder="Replace with..."
+                aria-label="Replace text"
+                className="flex-1 min-w-[160px] max-w-[280px] px-2 py-1 rounded border border-[var(--border-strong)] bg-[var(--surface-editor)] text-[var(--text-primary)] text-xs font-mono-code outline-none focus:border-[var(--accent-primary)]"
+              />
+              <button
+                type="button"
+                onClick={handleReplaceCurrent}
+                disabled={findMatches.length === 0}
+                className="px-2.5 py-1 rounded border border-[var(--border-strong)] bg-[var(--surface-elevated)] hover:border-[var(--accent-primary)] text-[11px] font-medium text-[var(--text-primary)] disabled:opacity-40 cursor-pointer"
+              >
+                Replace
+              </button>
+              <button
+                type="button"
+                onClick={handleReplaceAll}
+                disabled={findMatches.length === 0}
+                className="px-2.5 py-1 rounded bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-[11px] font-medium text-white disabled:opacity-40 cursor-pointer"
+              >
+                Replace All
+              </button>
+            </div>
+          )}
         </div>
       )}
       {/* Main editing area */}

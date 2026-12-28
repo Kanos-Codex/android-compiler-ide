@@ -29,7 +29,9 @@ interface BottomPanelProps {
   logcat: LogcatEntry[];
   onClearLogcat: () => void;
   onJumpToDiagnostic: (d: Diagnostic) => void;
+  onJumpToLine: (filePath: string, line: number) => void;
   onApplyQuickFix: (d: Diagnostic, fix: QuickFix) => void;
+  onApplyAllFixes: (diagnostics: Diagnostic[]) => void;
 }
 
 export const BottomPanel: React.FC<BottomPanelProps> = ({
@@ -43,7 +45,9 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
   logcat,
   onClearLogcat,
   onJumpToDiagnostic,
+  onJumpToLine,
   onApplyQuickFix,
+  onApplyAllFixes,
 }) => {
   const [severityFilter, setSeverityFilter] = useState<'all' | 'error' | 'warning'>('all');
   const [scope, setScope] = useState<'all' | 'current'>('all');
@@ -59,6 +63,11 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
       return true;
     });
   }, [diagnostics, scope, severityFilter, activeFilePath]);
+
+  const filteredFixableDiagnostics = useMemo(
+    () => filteredDiagnostics.filter((d) => d.quickFixes.length > 0),
+    [filteredDiagnostics]
+  );
 
   const filteredLogs = useMemo(() => {
     const q = logQuery.trim().toLowerCase();
@@ -142,6 +151,16 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
         <div className="flex items-center gap-2 shrink-0 pr-1">
           {activeTab === 'problems' && isExpanded && (
             <div className="hidden md:flex items-center gap-2 text-[11px]">
+              {filteredFixableDiagnostics.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onApplyAllFixes(filteredFixableDiagnostics)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white font-medium cursor-pointer whitespace-nowrap"
+                >
+                  <Wrench className="w-3 h-3" />
+                  Fix all ({filteredFixableDiagnostics.length})
+                </button>
+              )}
               <div className="flex items-center gap-0.5 rounded bg-[var(--surface-canvas)] p-0.5 border border-[var(--border-hairline)]">
                 {(['all', 'current'] as const).map((s) => (
                   <button
@@ -395,18 +414,21 @@ export const BottomPanel: React.FC<BottomPanelProps> = ({
                     No symbols found in active file.
                   </p>
                 ) : (
-                  <ul className="space-y-1 font-mono-code text-[11px]">
+                  <ul className="space-y-0.5 font-mono-code text-[11px]">
                     {activeOutline.map((item, idx) => (
-                      <li
-                        key={idx}
-                        className="flex items-center justify-between gap-2 text-[var(--text-secondary)]"
-                      >
-                        <span className="truncate text-[var(--text-primary)]">
-                          {item.name}
-                        </span>
-                        <span className="text-[var(--text-muted)] shrink-0">
-                          {item.kind} · L{item.line}
-                        </span>
+                      <li key={idx}>
+                        <button
+                          type="button"
+                          onClick={() => onJumpToLine(activeFilePath, item.line)}
+                          className="w-full flex items-center justify-between gap-2 px-1.5 py-1 rounded-sm hover:bg-[var(--surface-hover)] text-[var(--text-secondary)] cursor-pointer text-left"
+                        >
+                          <span className="truncate text-[var(--text-primary)]">
+                            {item.name}
+                          </span>
+                          <span className="text-[var(--text-muted)] shrink-0 tabular-nums">
+                            {item.kind} · L{item.line}
+                          </span>
+                        </button>
                       </li>
                     ))}
                   </ul>
