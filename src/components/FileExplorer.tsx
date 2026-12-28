@@ -8,6 +8,7 @@ import {
   FolderOpen,
   Layers,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import { Diagnostic, ProjectFile } from '../compiler/types';
 
@@ -21,6 +22,8 @@ interface FileExplorerProps {
   onCreateFile: (path: string) => void;
   onDeleteFile: (path: string) => void;
   onOpenTemplates: () => void;
+  onRequestUpload: () => void;
+  onDropFiles: (fileList: FileList) => void;
 }
 
 interface TreeNode {
@@ -88,6 +91,8 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   onCreateFile,
   onDeleteFile,
   onOpenTemplates,
+  onRequestUpload,
+  onDropFiles,
 }) => {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [isAdding, setIsAdding] = useState(false);
@@ -95,6 +100,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   const [newFileType, setNewFileType] = useState<'kt' | 'java' | 'xml'>('kt');
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [createError, setCreateError] = useState('');
+  const [isDragging, setIsDragging] = useState(false);
 
   const tree = useMemo(() => buildTree(files), [files]);
 
@@ -259,13 +265,40 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   return (
     <aside
       aria-label="Project Explorer"
-      className="flex flex-col h-full min-h-0 bg-[var(--surface-panel)] border-r border-[var(--border-hairline)] select-none"
+      onDragOver={(e) => {
+        e.preventDefault();
+        if (!isDragging) setIsDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+          setIsDragging(false);
+        }
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        setIsDragging(false);
+        if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+          onDropFiles(e.dataTransfer.files);
+        }
+      }}
+      className={`relative flex flex-col h-full min-h-0 bg-[var(--surface-panel)] border-r border-[var(--border-hairline)] select-none ${
+        isDragging ? 'ring-2 ring-inset ring-[var(--accent-primary)]' : ''
+      }`}
     >
       <div className="flex items-center justify-between px-3 h-9 shrink-0 border-b border-[var(--border-hairline)]">
         <span className="text-[12px] font-semibold text-[var(--text-primary)] truncate">
           {appName}
         </span>
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-0.5 shrink-0">
+          <button
+            type="button"
+            onClick={onRequestUpload}
+            aria-label="Upload files from device"
+            title="Upload files from device"
+            className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
+          >
+            <Upload className="w-3.5 h-3.5" />
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -352,6 +385,18 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
       <div className="flex-1 min-h-0 overflow-y-auto p-1.5 space-y-0.5">
         {tree.map((node) => renderNode(node, 0))}
       </div>
+
+      {isDragging && (
+        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center p-4 text-center bg-[var(--surface-panel)]/92 backdrop-blur-[1px] pointer-events-none">
+          <Upload className="w-6 h-6 text-[var(--accent-primary)] mb-2" />
+          <p className="text-xs font-semibold text-[var(--text-primary)]">
+            Drop files to import
+          </p>
+          <p className="text-[11px] text-[var(--text-muted)] mt-1">
+            .kt, .java, .xml, .gradle.kts, or project .json
+          </p>
+        </div>
+      )}
 
       <div className="px-3 py-2 border-t border-[var(--border-hairline)] text-[11px] text-[var(--text-muted)] font-mono-code truncate">
         {packageName}

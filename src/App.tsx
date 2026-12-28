@@ -3,12 +3,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
+  ClipboardPaste,
+  Copy,
   Download,
   Moon,
   Play,
   Sun,
+  Upload,
   X,
 } from 'lucide-react';
 import {
@@ -16,6 +20,12 @@ import {
   applyQuickFix,
 } from './compiler/analyzer';
 import { runAndroidBuild } from './compiler/builder';
+import {
+  IMPORT_ACCEPT,
+  mergeImportedFiles,
+  parseProjectImportBundle,
+  resolveImportedFilePath,
+} from './compiler/importer';
 import {
   detectFileLanguage,
   generateProjectFromTemplate,
@@ -33,6 +43,7 @@ import { BottomPanel, BottomTab } from './components/BottomPanel';
 import { CodeEditor } from './components/CodeEditor';
 import { DevicePreview } from './components/DevicePreview';
 import { FileExplorer } from './components/FileExplorer';
+import { PasteCodeModal } from './components/PasteCodeModal';
 import { TemplateModal } from './components/TemplateModal';
 
 const STORAGE_KEY = 'android_compiler_workspace_v1';
@@ -143,7 +154,14 @@ export default function App() {
     }
     return 'dark';
   });
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [isTemplateModalOpen, setIsTemplateModalOpen] = useState(false);
+  const [isPasteModalOpen, setIsPasteModalOpen] = useState(false);
+  const [copiedFlash, setCopiedFlash] = useState(false);
+  const [insertRequest, setInsertRequest] = useState<{
+    text: string;
+    nonce: number;
+  } | null>(null);
   const [bottomTab, setBottomTab] = useState<BottomTab>('problems');
   const [bottomExpanded, setBottomExpanded] = useState(true);
   const [mobilePane, setMobilePane] = useState<'files' | 'editor' | 'preview' | 'output'>('editor');
@@ -408,6 +426,135 @@ export default function App() {
     emitLog('I', 'Export', `Exported ${workspace.files.length} project files`);
   }, [workspace, buildResult, emitLog]);
 
+  const handleRequestUpload = useCallback(() => {
+    fileInputRef.current?.click();
+  }, []);
+
+  const handleImportFileList = useCallback(
+    async (fileList: FileList) => {
+      const items = Array.from(fileList);
+      if (items.length === 0) return;
+
+      const texts = await Promise.all(
+        items.map(async (f) => ({ name: f.name, content: await f.text() }))
+      );
+
+      // If user uploads an exported Android Compiler JSON bundle, restore the full project
+      if (texts.length === 1) {
+        const bundle = parseProjectImportBundle(texts[0].name, texts[0].content);
+        if (bundle) {
+          const firstPath = bundle.files[0].path;
+          setWorkspace({
+            templateId: 'empty-activity',
+            appName: bundle.appName,
+            packageName: bundle.packageName,
+            language: bundle.files.some((f) => f.language === 'java') ? 'java' : 'kotlin',
+            files: bundle.files,
+            activeFilePath: firstPath,
+            openTabs: bundle.files.slice(0, 3).map((f) => f.path),
+          });
+          const res = runAndroidBuild(bundle.files);
+          setBuildResult(res);
+          setActiveBuildNonce((n) => n + 1);
+          setBottomTab(res.errorCount > 0 ? 'problems' : 'output');
+          setBottomExpanded(true);
+          setMobilePane('editor');
+          emitLog('I', 'Import', `Restored ${bundle.appName} (${bundle.files.length} files)`);
+          return;
+        }
+      }
+
+      const incoming: ProjectFile[] = texts.map(({ name, content }) => {
+        const resolved = resolveImportedFilePath(name, content, workspace.packageName);
+        return {
+          path: resolved.path,
+          language: resolved.language,
+          content,
+        };
+      });
+
+      setWorkspace((prev) => {
+        const merged = mergeImportedFiles(prev.files, incoming);
+        const lastPath = incoming[incoming.length - 1].path;
+        const nextTabs = [...prev.openTabs];
+        for (const f of incoming) {
+          if (!nextTabs.includes(f.path)) nextTabs.push(f.path);
+        }
+        return {
+          ...prev,
+          files: merged,
+          openTabs: nextTabs,
+          activeFilePath: lastPath,
+        };
+      });
+      setMobilePane('editor');
+      emitLog(
+        'I',
+        'Import',
+        `Imported ${incoming.length} file${incoming.length === 1 ? '' : 's'}: ${incoming
+          .map((f) => f.path.split('/').pop())
+          .join(', ')}`
+      );
+    },
+    [workspace.packageName, emitLog]
+  );
+
+  const handleCopyActiveFile = useCallback(async () => {
+    try {
+      await navigator.clipboard.writeText(activeFile.content);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = activeFile.content;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+      } catch {
+        // ignore
+      }
+      document.body.removeChild(ta);
+    }
+    setCopiedFlash(true);
+    emitLog('I', 'Editor', `Copied ${activeFile.path.split('/').pop()} to clipboard`);
+    window.setTimeout(() => setCopiedFlash(false), 1600);
+  }, [activeFile, emitLog]);
+
+  const handleApplyPastedCode = useCallback(
+    (mode: 'replace' | 'insert' | 'new-file', code: string, fileName?: string) => {
+      if (mode === 'replace') {
+        handleChangeContent(code);
+        emitLog('I', 'Paste', `Replaced contents of ${activeFile.path.split('/').pop()}`);
+      } else if (mode === 'insert') {
+        setInsertRequest({ text: code, nonce: Date.now() });
+        emitLog('I', 'Paste', `Inserted pasted code at cursor`);
+      } else if (mode === 'new-file' && fileName) {
+        const resolved = resolveImportedFilePath(fileName, code, workspace.packageName);
+        setWorkspace((prev) => {
+          const nextFile: ProjectFile = {
+            path: resolved.path,
+            language: resolved.language,
+            content: code,
+          };
+          const merged = mergeImportedFiles(prev.files, [nextFile]);
+          const nextTabs = prev.openTabs.includes(resolved.path)
+            ? prev.openTabs
+            : [...prev.openTabs, resolved.path];
+          return {
+            ...prev,
+            files: merged,
+            openTabs: nextTabs,
+            activeFilePath: resolved.path,
+          };
+        });
+        setMobilePane('editor');
+        emitLog('I', 'Paste', `Created ${resolved.path.split('/').pop()} from pasted code`);
+      }
+    },
+    [activeFile.path, handleChangeContent, workspace.packageName, emitLog]
+  );
+
   const totalErrors = analysis.diagnostics.filter((d) => d.severity === 'error').length;
 
   return (
@@ -539,6 +686,8 @@ export default function App() {
             onCreateFile={handleCreateFile}
             onDeleteFile={handleDeleteFile}
             onOpenTemplates={() => setIsTemplateModalOpen(true)}
+            onRequestUpload={handleRequestUpload}
+            onDropFiles={handleImportFileList}
           />
         </div>
 
@@ -550,53 +699,97 @@ export default function App() {
               : 'hidden'
           } lg:flex flex-1 min-w-0 min-h-0 flex-col`}
         >
-          {/* Open file tabs */}
+          {/* Open file tabs + Copy / Paste / Import controls */}
           <div
             className={`${
               mobilePane === 'output' ? 'hidden lg:flex' : 'flex'
-            } items-center h-9 shrink-0 overflow-x-auto border-b border-[var(--border-hairline)] bg-[var(--surface-panel)]`}
+            } items-center justify-between h-9 shrink-0 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)]`}
           >
-            {workspace.openTabs.map((tabPath) => {
-              const fileName = tabPath.split('/').pop() ?? tabPath;
-              const isActive = tabPath === activeFile.path;
-              const tabDiags = analysis.byFile[tabPath] ?? [];
-              const tabErrors = tabDiags.filter((d) => d.severity === 'error').length;
-              return (
-                <div
-                  key={tabPath}
-                  className={`group flex items-center gap-1.5 h-9 px-3 border-r border-[var(--border-hairline)] text-xs whitespace-nowrap shrink-0 transition-colors ${
-                    isActive
-                      ? 'bg-[var(--surface-editor)] text-[var(--text-primary)] border-t-2 border-t-[var(--accent-active)]'
-                      : 'text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => handleSelectFile(tabPath)}
-                    className={`cursor-pointer ${
-                      tabErrors > 0 ? 'text-[var(--diag-error)]' : ''
+            <div className="flex items-center h-9 min-w-0 overflow-x-auto">
+              {workspace.openTabs.map((tabPath) => {
+                const fileName = tabPath.split('/').pop() ?? tabPath;
+                const isActive = tabPath === activeFile.path;
+                const tabDiags = analysis.byFile[tabPath] ?? [];
+                const tabErrors = tabDiags.filter((d) => d.severity === 'error').length;
+                return (
+                  <div
+                    key={tabPath}
+                    className={`group flex items-center gap-1.5 h-9 px-3 border-r border-[var(--border-hairline)] text-xs whitespace-nowrap shrink-0 transition-colors ${
+                      isActive
+                        ? 'bg-[var(--surface-editor)] text-[var(--text-primary)] border-t-2 border-t-[var(--accent-active)]'
+                        : 'text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]'
                     }`}
                   >
-                    {fileName}
-                  </button>
-                  {tabErrors > 0 && (
-                    <span className="font-mono-code text-[10px] text-[var(--diag-error)]">
-                      {tabErrors}
-                    </span>
-                  )}
-                  {workspace.openTabs.length > 1 && (
                     <button
                       type="button"
-                      onClick={() => handleCloseTab(tabPath)}
-                      aria-label={`Close ${fileName}`}
-                      className="opacity-60 hover:opacity-100 p-0.5 rounded cursor-pointer"
+                      onClick={() => handleSelectFile(tabPath)}
+                      className={`cursor-pointer ${
+                        tabErrors > 0 ? 'text-[var(--diag-error)]' : ''
+                      }`}
                     >
-                      <X className="w-3 h-3" />
+                      {fileName}
                     </button>
-                  )}
-                </div>
-              );
-            })}
+                    {tabErrors > 0 && (
+                      <span className="font-mono-code text-[10px] text-[var(--diag-error)]">
+                        {tabErrors}
+                      </span>
+                    )}
+                    {workspace.openTabs.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => handleCloseTab(tabPath)}
+                        aria-label={`Close ${fileName}`}
+                        className="opacity-60 hover:opacity-100 p-0.5 rounded cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-1 px-2 shrink-0 border-l border-[var(--border-hairline)] h-9">
+              <button
+                type="button"
+                onClick={handleRequestUpload}
+                aria-label="Import file from device"
+                title="Import files from device"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)] transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <Upload className="w-3 h-3" />
+                <span className="hidden sm:inline">Import</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsPasteModalOpen(true)}
+                aria-label="Paste code into editor"
+                title="Paste code"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)] transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <ClipboardPaste className="w-3 h-3" />
+                <span className="hidden sm:inline">Paste</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleCopyActiveFile}
+                aria-label="Copy file contents"
+                title="Copy file contents"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-hover)] transition-colors whitespace-nowrap cursor-pointer"
+              >
+                {copiedFlash ? (
+                  <>
+                    <Check className="w-3 h-3 text-[var(--accent-primary)]" />
+                    <span className="hidden sm:inline text-[var(--accent-primary)]">Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3 h-3" />
+                    <span className="hidden sm:inline">Copy</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
 
           {/* Code Editor */}
@@ -611,7 +804,9 @@ export default function App() {
               onChangeContent={handleChangeContent}
               onApplyQuickFix={handleApplyQuickFix}
               onRunBuild={handleRunBuild}
+              onDropFiles={handleImportFileList}
               jumpTarget={jumpTarget}
+              insertRequest={insertRequest}
             />
           </div>
 
@@ -660,6 +855,31 @@ export default function App() {
           />
         </div>
       </div>
+
+      {/* Hidden multi-file device picker */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        accept={IMPORT_ACCEPT}
+        data-testid="device-file-input"
+        aria-label="Upload Android source files from device"
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            void handleImportFileList(e.target.files);
+          }
+          e.target.value = '';
+        }}
+      />
+
+      {/* Paste Code Modal */}
+      <PasteCodeModal
+        isOpen={isPasteModalOpen}
+        activeFileName={activeFile.path.split('/').pop() ?? activeFile.path}
+        onClose={() => setIsPasteModalOpen(false)}
+        onApply={handleApplyPastedCode}
+      />
 
       {/* Project Template Selector Modal */}
       <TemplateModal

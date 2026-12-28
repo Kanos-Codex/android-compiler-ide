@@ -19,7 +19,9 @@ interface CodeEditorProps {
   onChangeContent: (nextContent: string) => void;
   onApplyQuickFix: (diagnostic: Diagnostic, fix: QuickFix) => void;
   onRunBuild: () => void;
+  onDropFiles: (fileList: FileList) => void;
   jumpTarget: { line: number; column: number; nonce: number } | null;
+  insertRequest: { text: string; nonce: number } | null;
 }
 
 const LINE_HEIGHT_PX = 22;
@@ -40,7 +42,9 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   onChangeContent,
   onApplyQuickFix,
   onRunBuild,
+  onDropFiles,
   jumpTarget,
+  insertRequest,
 }) => {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const mirrorRef = useRef<HTMLDivElement>(null);
@@ -52,6 +56,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   const [cursor, setCursor] = useState({ line: 1, column: 1, offset: 0 });
   const [tooltip, setTooltip] = useState<TooltipState | null>(null);
   const [scrollPos, setScrollPos] = useState({ top: 0, left: 0 });
+  const [isDragging, setIsDragging] = useState(false);
 
   // Measure actual monospace glyph width once fonts settle
   useEffect(() => {
@@ -166,6 +171,27 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       setTooltip({ diagnostic: targetDiag, x, y, pinned: true });
     }
   }, [jumpTarget]);
+
+  // Handle external paste-at-cursor requests from Paste toolbar / modal
+  useEffect(() => {
+    if (!insertRequest || !textareaRef.current) return;
+    const ta = textareaRef.current;
+    const start = ta.selectionStart ?? file.content.length;
+    const end = ta.selectionEnd ?? start;
+    const next =
+      file.content.slice(0, start) +
+      insertRequest.text +
+      file.content.slice(end);
+    onChangeContent(next);
+    const nextPos = start + insertRequest.text.length;
+    requestAnimationFrame(() => {
+      if (textareaRef.current) {
+        textareaRef.current.focus();
+        textareaRef.current.setSelectionRange(nextPos, nextPos);
+        updateCursorFromTextarea();
+      }
+    });
+  }, [insertRequest]);
 
   const updateCursorFromTextarea = () => {
     const ta = textareaRef.current;
@@ -327,8 +353,36 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   return (
     <div
       ref={containerRef}
-      className="relative flex flex-col h-full min-h-0 bg-[var(--surface-editor)]"
+      onDragOver={(e) => {
+        e.preventDefault();
+        if (!isDragging) setIsDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+          setIsDragging(false);
+        }
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        setIsDragging(false);
+        if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+          onDropFiles(e.dataTransfer.files);
+        }
+      }}
+      className={`relative flex flex-col h-full min-h-0 bg-[var(--surface-editor)] ${
+        isDragging ? 'ring-2 ring-inset ring-[var(--accent-primary)]' : ''
+      }`}
     >
+      {isDragging && (
+        <div className="absolute inset-0 z-40 flex flex-col items-center justify-center bg-[var(--surface-editor)]/92 backdrop-blur-[1px] pointer-events-none">
+          <p className="text-sm font-semibold text-[var(--text-primary)]">
+            Drop Kotlin, Java, XML, or Gradle files to import
+          </p>
+          <p className="text-xs text-[var(--text-muted)] mt-1">
+            Files are added to your project and checked for errors immediately.
+          </p>
+        </div>
+      )}
       {/* Main editing area */}
       <div className="relative flex flex-1 min-h-0 overflow-hidden">
         {/* Line number + inline diagnostic gutter */}
