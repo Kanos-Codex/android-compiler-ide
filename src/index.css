@@ -1,0 +1,149 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+    /* Light Mode Tokens */
+    --surface-canvas: #F3F4F6;
+    --surface-panel: #FFFFFF;
+    --surface-editor: #FCFCFD;
+    --surface-elevated: #F8FAFC;
+    --surface-hover: #EEF2F6;
+    --border-hairline: #E2E8F0;
+    --border-strong: #CBD5E1;
+    --text-primary: #0F172A;
+    --text-secondary: #475569;
+    --text-muted: #64748B;
+    --accent-primary: #059669;
+    --accent-primary-hover: #047857;
+    --accent-active: #4F46E5;
+    --diag-error: #DC2626;
+    --diag-error-bg: rgba(220, 38, 38, 0.10);
+    --diag-warning: #B45309;
+    --diag-warning-bg: rgba(217, 119, 6, 0.12);
+    --diag-info: #0284C7;
+    --diag-info-bg: rgba(2, 132, 199, 0.10);
+
+    /* Syntax Tokens (Light) */
+    --syn-keyword: #7C3AED;
+    --syn-type: #0369A1;
+    --syn-string: #047857;
+    --syn-number: #C2410C;
+    --syn-comment: #64748B;
+    --syn-annotation: #B45309;
+    --syn-func: #1D4ED8;
+    --syn-tag: #0369A1;
+    --syn-attr: #7C3AED;
+    --syn-punct: #64748B;
+  }
+
+  .dark {
+    /* Dark Mode Tokens (Neutral Cool Graphite) */
+    --surface-canvas: #0F1115;
+    --surface-panel: #151820;
+    --surface-editor: #111318;
+    --surface-elevated: #1C202A;
+    --surface-hover: #212633;
+    --border-hairline: #262B36;
+    --border-strong: #363D4E;
+    --text-primary: #ECEFF4;
+    --text-secondary: #A9B2C3;
+    --text-muted: #7C8598;
+    --accent-primary: #10B981;
+    --accent-primary-hover: #059669;
+    --accent-active: #818CF8;
+    --diag-error: #F87171;
+    --diag-error-bg: rgba(248, 113, 113, 0.14);
+    --diag-warning: #FBBF24;
+    --diag-warning-bg: rgba(251, 191, 36, 0.12);
+    --diag-info: #38BDF8;
+    --diag-info-bg: rgba(56, 189, 248, 0.12);
+
+    /* Syntax Tokens (Dark) */
+    --syn-keyword: #C084FC;
+    --syn-type: #67E8F9;
+    --syn-string: #6EE7B7;
+    --syn-number: #FDBA74;
+    --syn-comment: #6E7687;
+    --syn-annotation: #FCD34D;
+    --syn-func: #93C5FD;
+    --syn-tag: #7DD3FC;
+    --syn-attr: #C4B5FD;
+    --syn-punct: #8892A6;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    font-family: var(--font-sans);
+    background-color: var(--surface-canvas);
+    color: var(--text-primary);
+  }
+}
+
+.font-mono-code {
+  font-family: var(--font-mono);
+  font-variant-ligatures: none;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Crisp inline squiggly error/warning/info underlines */
+.squiggle-error {
+  text-decoration-line: underline;
+  text-decoration-style: wavy;
+  text-decoration-color: var(--diag-error);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 2px;
+  background-color: var(--diag-error-bg);
+  border-radius: 2px;
+}
+
+.squiggle-warning {
+  text-decoration-line: underline;
+  text-decoration-style: wavy;
+  text-decoration-color: var(--diag-warning);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 2px;
+  background-color: var(--diag-warning-bg);
+  border-radius: 2px;
+}
+
+.squiggle-info {
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: var(--diag-info);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 2px;
+  background-color: var(--diag-info-bg);
+  border-radius: 2px;
+}
+
+/* Subtle custom scrollbars matching IDE surfaces */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

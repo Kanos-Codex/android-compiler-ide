@@ -1,0 +1,6 @@
+{
+  "name": "Android Compiler",
+  "description": "Browser-based Android IDE with real-time Kotlin, Java, XML, and Gradle syntax checking, inline squiggly error highlights, quick-fix tooltips, live layout preview, and build diagnostics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
